@@ -161,7 +161,8 @@ function Conversation({ s, showAgents }) {
   const folding = s.role === 'orchestrator' && !showAgents
   const total = (rows?.length ?? 0) + pending.length
   // Only messages that show count as new: a folded report from another session isn't one the reader missed.
-  const shown = folding ? (rows ?? []).filter(m => m.from_name === 'user' || m.to_name === 'user').length + pending.length : total
+  const folded = folding ? foldedIn(rows ?? []) : new Set()
+  const shown = total - folded.size
   const lastShown = useRef(0)
 
   const toBottom = (smooth = false) => {
@@ -261,7 +262,7 @@ function Conversation({ s, showAgents }) {
     fold = []
   }
   for (const m of [...(rows ?? []), ...pending]) {
-    if (folding && m.from_name !== 'user' && m.to_name !== 'user') {
+    if (folded.has(m)) {
       if (fold.length && dayLabel(fold[0].ts) !== dayLabel(m.ts)) flush()
       fold.push(m)
       continue
@@ -299,16 +300,32 @@ function Conversation({ s, showAgents }) {
   </${DropZone}>`
 }
 
+/** The messages an orchestrator's chat folds away: traffic with other sessions and Neural, and a turn's terminal
+ *  text (source stop_hook) when the turn already answered the user with reply. That text is only the answer when
+ *  nothing was sent since the user's last message. */
+function foldedIn(rows) {
+  const out = new Set()
+  let replied = false
+  for (const m of rows) {
+    if (m.from_name === 'user') replied = false
+    else if (m.to_name !== 'user') out.add(m)
+    else if (m.source !== 'stop_hook') replied = true
+    else if (replied) out.add(m)
+  }
+  return out
+}
+
 // One line standing for a run of messages between the orchestrator and other sessions: how many, with whom, and when.
-// Tapping it shows them in place.
+// A terminal note is main's end-of-turn text that never went out with reply. Tapping it shows them in place.
 function AgentFold({ self, msgs, open, onToggle }) {
-  const names = [...new Set(msgs.map(m => (m.from_name === self ? m.to_name : m.from_name)))]
+  const names = [...new Set(msgs.map(m => (m.source === 'stop_hook' ? 'terminal' : m.from_name === self ? m.to_name : m.from_name)))]
+  const kind = msgs.every(m => m.source === 'stop_hook') ? 'terminal note' : msgs.some(m => m.source === 'stop_hook') ? 'message' : 'session message'
   const last = msgs[msgs.length - 1]
   const n = msgs.length
   return html`<button class=${`agent-fold ${open ? 'open' : ''}`} aria-expanded=${open} onClick=${onToggle}>
     <span class="af-head"><${Icon} name="next" size=${12} />
-      <span class="af-count">${n} session message${n === 1 ? '' : 's'}</span>
-      <span class="af-who">${names.slice(0, 3).join(', ')}${names.length > 3 ? ` +${names.length - 3}` : ''}</span>
+      <span class="af-count">${n} ${kind}${n === 1 ? '' : 's'}</span>
+      ${kind !== 'terminal note' && html`<span class="af-who">${names.slice(0, 3).join(', ')}${names.length > 3 ? ` +${names.length - 3}` : ''}</span>`}
       <span class="af-time">${clock(last.ts)}</span></span>
   </button>`
 }

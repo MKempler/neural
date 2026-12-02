@@ -332,6 +332,17 @@ kbd {
 .thread-inner { max-width: var(--content); margin: 0 auto; padding: 24px 24px 12px; display: flex; flex-direction: column; }
 .day { display: flex; align-items: center; gap: 12px; margin: 22px 0 10px; font: 500 11px/1 var(--sans); letter-spacing: 0.06em; text-transform: uppercase; color: var(--text-3); }
 .day::before, .day::after { content: ''; flex: 1; height: 1px; background: var(--line); }
+/* A run of session-to-session messages folded in the orchestrator's chat. Quiet on purpose: it is not the conversation. */
+.agent-fold { display: flex; width: 100%; margin: 6px 0; padding: 7px 12px; text-align: left;
+  background: transparent; border: 1px dashed var(--line); border-radius: 10px; color: var(--text-3); font: 400 12px/1.35 var(--sans); cursor: pointer; }
+.agent-fold:hover { background: var(--surface-2); }
+.agent-fold.open { border-style: solid; background: var(--surface-2); margin-bottom: 4px; }
+.af-head { display: flex; flex: 1; align-items: center; gap: 6px; min-width: 0; }
+.af-head svg { flex: none; transition: transform 0.15s; }
+.agent-fold.open .af-head svg { transform: rotate(90deg); }
+.af-count { color: var(--text-2); font-weight: 600; flex: none; }
+.af-who { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+.af-time { margin-left: auto; flex: none; }
 .load-more { align-self: center; margin-bottom: 8px; }
 
 .msg { display: grid; grid-template-columns: 84px minmax(0, 1fr); gap: 14px; padding: 7px 0; }

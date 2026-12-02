@@ -21,6 +21,11 @@ export function Session() {
   const { name, tab } = route.value
   const s = sessions.value[name]
   const [split, setSplit] = useState(local.get('neural.split', false))
+  const [showAgents, setShowAgents] = useState(local.get('neural.showAgentMsgs', false))
+  const toggleAgents = () => {
+    local.set('neural.showAgentMsgs', !showAgents)
+    setShowAgents(!showAgents)
+  }
   const wide = useMedia('(min-width: 1180px)')
   const phone = useMedia('(max-width: 860px)')
 
@@ -55,6 +60,7 @@ export function Session() {
     phone && tab !== 'changes' && { label: 'Changes', icon: 'branch', run: () => setTab('changes') },
     phone && tab !== 'activity' && { label: 'Activity log', icon: 'activity', run: () => setTab('activity') },
     phone && tab !== 'chat' && { label: 'Conversation', icon: 'chat', run: () => setTab('chat') },
+    s.role === 'orchestrator' && tab === 'chat' && { label: showAgents ? 'Fold session messages' : 'Show session messages', icon: 'chat', run: toggleAgents },
     { label: 'Model and effort', icon: 'settings', run: () => (modelSheet.value = name) },
     !down && { label: 'Fresh context', icon: 'restart', run: () => confirm(`Give ${name} a fresh context? It writes down where it is, then restarts fresh (not resumed) once it is idle.`)
       && sessionAction(name, 'handoff').catch(e => alert(e.message)) },
@@ -118,7 +124,7 @@ export function Session() {
     ${perms.length > 0 && html`<div class="inline-perms">${perms.map(p => html`<${PermissionCard} p=${p} showSession=${false} key=${p.id} />`)}</div>`}
 
     <div class=${`panes ${splitting ? 'split' : ''}`}>
-      ${tab === 'chat' && html`<div class="pane"><${Conversation} s=${s} /></div>`}
+      ${tab === 'chat' && html`<div class="pane"><${Conversation} s=${s} showAgents=${showAgents} /></div>`}
       ${(tab === 'terminal' || splitting) && html`<div class="pane"><${Terminal} name=${name} key=${name} /></div>`}
       ${tab === 'changes' && html`<div class="pane"><${Changes} s=${s} /></div>`}
       ${tab === 'activity' && html`<div class="pane"><${ActivityLog} name=${name} status=${s.status} /></div>`}
@@ -137,7 +143,7 @@ function useMedia(query) {
   return match
 }
 
-function Conversation({ s }) {
+function Conversation({ s, showAgents }) {
   const rows = threads.value[s.name]
   const pending = pendingSends.value.filter(p => p.to_name === s.name)
   const box = useRef(null)
@@ -146,7 +152,17 @@ function Conversation({ s }) {
   const [more, setMore] = useState(true)
   const [unseen, setUnseen] = useState(0)
   const lastCount = useRef(0)
+  const [opened, setOpened] = useState(() => new Set())
+  const toggleFold = key => setOpened(o => {
+    const n = new Set(o)
+    n.has(key) ? n.delete(key) : n.add(key)
+    return n
+  })
+  const folding = s.role === 'orchestrator' && !showAgents
   const total = (rows?.length ?? 0) + pending.length
+  // Only messages that show count as new: a folded report from another session isn't one the reader missed.
+  const shown = folding ? (rows ?? []).filter(m => m.from_name === 'user' || m.to_name === 'user').length + pending.length : total
+  const lastShown = useRef(0)
 
   const toBottom = (smooth = false) => {
     const el = box.current
@@ -156,13 +172,15 @@ function Conversation({ s }) {
   useLayoutEffect(() => {
     const grew = total > lastCount.current
     if (stick.current) toBottom()
-    else if (grew && lastCount.current) setUnseen(n => n + (total - lastCount.current))
+    else if (grew && lastCount.current && shown > lastShown.current) setUnseen(n => n + (shown - lastShown.current))
     lastCount.current = total
+    lastShown.current = shown
   }, [total, s.name])
   useLayoutEffect(() => {
     stick.current = true
     setUnseen(0)
     lastCount.current = 0
+    lastShown.current = 0
     toBottom()
   }, [s.name])
   // The keyboard opening or closing resizes the thread; keep the bottom in view if that's where we were.
@@ -207,20 +225,52 @@ function Conversation({ s }) {
   }
 
   const down = ['stopped', 'exited'].includes(s.status) || !s.channel_connected
+  // In an orchestrator's chat, traffic between it and other sessions (reports, its tasks, Neural's notices) is folded
+  // into one tappable row per run, so the conversation with the user reads on its own. Nothing is hidden from the
+  // session itself, and each message is still in the other session's thread.
   const items = []
   let lastDay = ''
   let prev = null
-  for (const m of [...(rows ?? []), ...pending]) {
+  let fold = []
+  const dayOf = m => {
     const day = dayLabel(m.ts)
     if (day !== lastDay) {
       items.push(html`<div class="day" key=${`d${m.id ?? m.key}`}>${day}</div>`)
       lastDay = day
       prev = null
     }
+  }
+  const show = m => {
     const continued = prev && prev.from_name === m.from_name && prev.to_name === m.to_name && Date.parse(m.ts) - Date.parse(prev.ts) < 5 * 60_000
     items.push(html`<${Message} m=${m} context=${s.name} continued=${continued} onQuote=${quote} key=${m.key ?? m.id} />`)
     prev = m
   }
+  const flush = () => {
+    if (!fold.length) return
+    const key = fold[0].id ?? fold[0].key
+    dayOf(fold[0])
+    if (opened.has(key)) {
+      items.push(html`<${AgentFold} self=${s.name} msgs=${fold} open=${true} onToggle=${() => toggleFold(key)} key=${`f${key}`} />`)
+      prev = null
+      for (const m of fold) show(m)
+      prev = null
+    } else {
+      items.push(html`<${AgentFold} self=${s.name} msgs=${fold} open=${false} onToggle=${() => toggleFold(key)} key=${`f${key}`} />`)
+      prev = null
+    }
+    fold = []
+  }
+  for (const m of [...(rows ?? []), ...pending]) {
+    if (folding && m.from_name !== 'user' && m.to_name !== 'user') {
+      if (fold.length && dayLabel(fold[0].ts) !== dayLabel(m.ts)) flush()
+      fold.push(m)
+      continue
+    }
+    flush()
+    dayOf(m)
+    show(m)
+  }
+  flush()
 
   return html`<${DropZone} class="conversation" onFiles=${files => composer.current?.addFiles(files)} label=${`Drop to send to ${s.name}`}>
     <div class="thread" ref=${box} onScroll=${onScroll} onTouchStart=${onTouchStart} onTouchMove=${onTouchMove}>
@@ -247,6 +297,20 @@ function Conversation({ s }) {
       </div>
     </div>
   </${DropZone}>`
+}
+
+// One line standing for a run of messages between the orchestrator and other sessions: how many, with whom, and when.
+// Tapping it shows them in place.
+function AgentFold({ self, msgs, open, onToggle }) {
+  const names = [...new Set(msgs.map(m => (m.from_name === self ? m.to_name : m.from_name)))]
+  const last = msgs[msgs.length - 1]
+  const n = msgs.length
+  return html`<button class=${`agent-fold ${open ? 'open' : ''}`} aria-expanded=${open} onClick=${onToggle}>
+    <span class="af-head"><${Icon} name="next" size=${12} />
+      <span class="af-count">${n} session message${n === 1 ? '' : 's'}</span>
+      <span class="af-who">${names.slice(0, 3).join(', ')}${names.length > 3 ? ` +${names.length - 3}` : ''}</span>
+      <span class="af-time">${clock(last.ts)}</span></span>
+  </button>`
 }
 
 const EVENT_TEXT = {

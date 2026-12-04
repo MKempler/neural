@@ -1878,6 +1878,7 @@ test('the usage meter does not flap between sessions: an idle session\'s older, 
   usage.record('main', reading(99)) // main is busy and near the limit
   await new Promise(r => setTimeout(r, 200)) // its update reaches the app
   const before = sent()
+  usage.forget('hw') // its readings from earlier tests
   usage.record('hw', reading(84)) // hw has been idle: its figure is from its last API call
   usage.record('hw', reading(84, resets + 7)) // the same window, reported a few seconds apart
   assert.equal(usage.account()?.five_hour?.used, 99)
@@ -1893,6 +1894,15 @@ test('the usage meter does not flap between sessions: an idle session\'s older, 
   // The real reset: a later reset time starts over, lower.
   usage.record('hw', reading(2, resets + 5 * 3600))
   assert.deepEqual(usage.account()?.five_hour, { used: 2, resets_at: resets + 5 * 3600 })
+  // A limit reset keeps the window's reset time and drops its use: a session's own changed reading is fresh and
+  // is taken even though lower. hw repeating its old figure is not.
+  const weekly = (five: number, week: number) => ({ rate_limits: { five_hour: { used_percentage: five, resets_at: resets + 5 * 3600 }, seven_day: { used_percentage: week, resets_at: resets + 5 * 3600 + 86400 } } })
+  usage.record('main', weekly(3, 97))
+  assert.equal(usage.account()?.seven_day?.used, 97)
+  usage.record('main', weekly(4, 6)) // main's next reply, after the reset
+  assert.deepEqual(usage.account()?.seven_day, { used: 6, resets_at: resets + 5 * 3600 + 86400 })
+  usage.record('hw', weekly(2, 50)) // hw idle, same figure as before
+  assert.equal(usage.account()?.seven_day?.used, 6)
   assert.equal(usage.merge(null, { used: 5, resets_at: 1 })?.used, 5)
   // The pace: when the window would hit 100% at the rate of the last few hours, if before it resets.
   const t0 = Date.parse('2026-01-01T12:00:00Z'), r = t0 / 1000 + 5 * 3600

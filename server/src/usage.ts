@@ -35,16 +35,25 @@ const SAME_WINDOW = 15 * 60
  *  so a session that has been idle reports an older, lower figure; taken as is, the meter jumped back and forth
  *  between sessions. Within a window use only grows, so keep the highest; a reading of an earlier window is
  *  stale and ignored; a later reset time means the window really did reset. */
-export function merge(prev: Window | null | undefined, next: Window | null): Window | null {
+export function merge(prev: Window | null | undefined, next: Window | null, fresh = false): Window | null {
   if (!next) return prev ?? null
+  // A session whose own reading changed has just had an API response, so its figure is current even when lower:
+  // the limit was reset (an extra-usage reset keeps the window's reset time and drops its use).
+  if (fresh && prev && Math.abs(next.resets_at - prev.resets_at) <= SAME_WINDOW) return { used: next.used, resets_at: prev.resets_at }
   if (!prev || next.resets_at > prev.resets_at + SAME_WINDOW) return next
   if (next.resets_at < prev.resets_at - SAME_WINDOW) return prev
   return next.used > prev.used ? { used: next.used, resets_at: prev.resets_at } : prev
 }
 
+/** Each session's last limits reading, to tell a fresh one from a repeat. */
+const lastSeen = new Map<string, { five: Window | null; week: Window | null }>()
+
 export const account = () => store.get<Account>(ACCOUNT)
 export const context = (name: string) => store.get<Context>(name)
-export const forget = (name: string) => store.remove(name)
+export const forget = (name: string) => {
+  lastSeen.delete(name)
+  store.remove(name)
+}
 
 /** Take a status line reading from a session; returns the text for its terminal's status line. */
 export function record(name: string, payload: any): string {
@@ -74,7 +83,17 @@ export function record(name: string, payload: any): string {
   const five = window(payload?.rate_limits?.five_hour)
   const week = window(payload?.rate_limits?.seven_day)
   if (five || week) {
-    const next: Account = { five_hour: merge(acc?.five_hour, five), seven_day: merge(acc?.seven_day, week), at }
+    // A reading this session already sent is old news (it repeats it on every status line update while idle);
+    // a changed one is fresh. Only fresh readings may lower the figure.
+    const seen = lastSeen.get(name)
+    lastSeen.set(name, { five, week })
+    // Both windows come from the same response, so a change in either makes both fresh (the weekly figure
+    // alone can sit still for hours).
+    const moved = (a: Window | null, b: Window | null) => (a?.used ?? null) !== (b?.used ?? null) || Math.abs((a?.resets_at ?? 0) - (b?.resets_at ?? 0)) > SAME_WINDOW
+    const fresh = !!seen && (moved(seen.five, five) || moved(seen.week, week))
+    // A repeat carries no news, and after a reset it would put the old, higher figure back.
+    if (seen && !fresh) return line(ctx, acc)
+    const next: Account = { five_hour: merge(acc?.five_hour, five, fresh), seven_day: merge(acc?.seven_day, week, fresh), at }
     if (!acc || !sameWindow(acc.five_hour, next.five_hour) || !sameWindow(acc.seven_day, next.seven_day)) {
       store.set(ACCOUNT, next)
       sample(next)

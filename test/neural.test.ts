@@ -1555,6 +1555,29 @@ test('near a full context the orchestrator writes STATE.md and is restarted fres
   await until('the note read by the new process', () => outbox.get(told.id)?.acked_by === 'prompt' || null)
   assert.equal(JSON.parse(events.recent('main', 50).find((e: any) => e.event === 'spawn').payload).resume, false)
   assert.equal((await get('/api/messages?limit=500')).filter((m: any) => m.from_name === 'neural' && /Time for a fresh context/.test(m.body)).length, 1)
+  // Already past the threshold right after the restart: another restart would start just as full, so none is
+  // asked for (on 12-03 a session looped about 12 times), and main hears why once.
+  const asks = async () => (await get('/api/messages?limit=500')).filter((m: any) => m.from_name === 'neural' && m.to_name === 'main' && /Time for a fresh context/.test(m.body)).length
+  usage.record('main', { context_window: { used_percentage: 70, context_window_size: 200_000 } })
+  const held = (why: string) => events.recent('main', 50).filter((e: any) => e.event === 'handoff-held' && JSON.parse(e.payload).why === why).length
+  await until('held: it starts past the threshold', () => held('past the threshold right after a restart') === 1 || null)
+  usage.record('main', { context_window: { used_percentage: 71, context_window_size: 200_000 } })
+  await new Promise(r => setTimeout(r, 300))
+  assert.equal(await asks(), 1)
+  // At most RESTART_CAP automatic restarts an hour; main is told once when the cap holds one back.
+  const { prefs } = await import('../server/src/db.ts')
+  const { RESTART_CAP } = await import('../server/src/handoff.ts')
+  const t = Date.now()
+  prefs.set('handoffRuns:main', { restarts: Array.from({ length: RESTART_CAP }, (_, i) => t - (i + 1) * 60_000), at: t - 20 * 60_000 })
+  usage.record('main', { context_window: { used_percentage: 72, context_window_size: 200_000 } })
+  await until('held by the cap', () => held('restart cap') === 1 || null)
+  usage.record('main', { context_window: { used_percentage: 73, context_window_size: 200_000 } })
+  await new Promise(r => setTimeout(r, 300))
+  assert.equal(await asks(), 1)
+  assert.equal(held('restart cap'), 1)
+  assert.equal(held('past the threshold right after a restart'), 1)
+  prefs.set('handoffRuns:main', null)
+  usage.record('main', { context_window: { used_percentage: 5, context_window_size: 200_000 } })
 })
 
 test('a fresh context can be asked for by hand, for a worker too', async () => {
@@ -1768,6 +1791,8 @@ test('after a startup prompt Neural does not know is answered by hand, the known
 test('a worker can hand off at its own threshold, in context tokens', async () => {
   const usage = await import('../server/src/usage.ts')
   const handoff = await import('../server/src/handoff.ts')
+  const { prefs } = await import('../server/src/db.ts')
+  prefs.set('handoffRuns:hw', null) // its restart by hand a few minutes ago would hold this one
   await idle('main')
   const sent = await say('main', `tool fresh_context ${JSON.stringify({ name: 'hw', auto: true, at_tokens: 100_000 })}`)
   const r = await messageWhere('set', m => m.from_name === 'main' && m.in_reply_to === sent.id)

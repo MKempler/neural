@@ -45,13 +45,47 @@ export function threshold(s: Session): { percent: number | null; tokens: number 
   }
 }
 
-/** A context reading came in: past the threshold, ask once for the handoff. */
+/** Automatic restarts kept per session, so a session that starts over its threshold can't loop. */
+interface Runs { restarts: number[]; at?: number; held?: boolean; capTold?: number }
+const runsKey = (name: string) => `handoffRuns:${name}`
+const runsOf = (name: string): Runs => prefs.get<Runs>(runsKey(name)) ?? { restarts: [] }
+const HOUR = 3600_000
+export const RESTART_CAP = 3 // automatic restarts per session per hour
+const SETTLE = 10 * 60_000 // past the threshold this soon after a restart means it starts past it
+
+/** A context reading came in: past the threshold, ask once for the handoff. Not when it is past it within
+ *  SETTLE of a restart (another restart would start just as full: on 12-03 one session restarted about
+ *  12 times that way), until the context drops below it; and not past RESTART_CAP automatic restarts an hour. */
 export function onContext(name: string, used: number | null, size: number | null = null) {
   const s = sessions.get(name)
   if (!s || used == null || !config.handoffAt || !enabled(s) || stateOf(name)) return
   const t = threshold(s)
   const tokens = size ? (used / 100) * size : null
-  if ((t.percent && used >= t.percent) || (t.tokens && tokens != null && tokens >= t.tokens)) void ask(s, false, tokens)
+  const over = Boolean((t.percent && used >= t.percent) || (t.tokens && tokens != null && tokens >= t.tokens))
+  const r = runsOf(name)
+  const now = Date.now()
+  const reading = `${used}%${tokens ? `, about ${Math.round(tokens / 1000)}K tokens` : ''}`
+  if (over && !r.held && r.at && now - r.at < SETTLE) {
+    prefs.set(runsKey(name), { ...r, held: true })
+    events.add(name, 'handoff-held', { why: 'past the threshold right after a restart', used, tokens })
+    void tellMain(name, `${name} is already past its fresh-context threshold right after a restart (${reading}), so another restart wouldn't help: its handoff file or instructions are probably too big. No automatic restarts for it until its context drops below the threshold; a restart by hand still works.`)
+    return
+  }
+  if (!over) {
+    if (r.held) prefs.set(runsKey(name), { ...r, held: false })
+    return
+  }
+  if (r.held) return
+  const recent = r.restarts.filter(x => x > now - HOUR)
+  if (recent.length >= RESTART_CAP) {
+    if (!r.capTold || r.capTold < recent[0]) {
+      prefs.set(runsKey(name), { ...r, capTold: now })
+      events.add(name, 'handoff-held', { why: 'restart cap', restarts: recent.length })
+      void tellMain(name, `${name} has had ${recent.length} automatic fresh-context restarts in the last hour, the cap, and is past its threshold again (${reading}). No more until an hour after the first of them; a restart by hand still works.`)
+    }
+    return
+  }
+  void ask(s, false, tokens)
 }
 
 /** A state file the fresh session reads in full should stay small; past about 8K tokens, ask for history to be
@@ -153,6 +187,9 @@ export async function check(s: Session, force = false): Promise<string | null> {
   try {
     setState(s.name, null)
     usageStore.remove(s.name) // the old context reading would ask again straight away
+    const r = runsOf(s.name)
+    const restarts = st.manual ? r.restarts : [...r.restarts.filter(x => x > Date.now() - HOUR), Date.now()]
+    prefs.set(runsKey(s.name), { ...r, restarts, at: Date.now(), held: false })
     events.add(s.name, 'handoff', { file, ...(soft ? { forced: soft } : {}) })
     await freshStart(s.name)
     await send(s.name, `You were restarted with a fresh context (not resumed) to keep you sharp. Read ${file} first: it is where you left off. Then carry on.`)

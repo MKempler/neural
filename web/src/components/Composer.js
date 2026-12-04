@@ -252,7 +252,14 @@ export function DropZone({ children, onFiles, label = 'Drop to attach', class: c
       onDragEnter=${e => { if (!isFiles(e)) return; depth.current++; setOver(true) }}
       onDragLeave=${() => { depth.current = Math.max(0, depth.current - 1); if (!depth.current) setOver(false) }}
       onDragOver=${e => isFiles(e) && e.preventDefault()}
-      onDrop=${e => { depth.current = 0; setOver(false); if (e.dataTransfer?.files?.length) { e.preventDefault(); onFiles(e.dataTransfer.files) } }}>
+      onDrop=${e => {
+        depth.current = 0
+        setOver(false)
+        // A drop on the composer inside was attached there already (and bubbles up here): don't add it twice.
+        if (e.defaultPrevented || !e.dataTransfer?.files?.length) return
+        e.preventDefault()
+        onFiles(e.dataTransfer.files)
+      }}>
     ${children}
     ${over && html`<div class="drop-hint"><${Icon} name="clip" size=${20} />${label}</div>`}
   </div>`
